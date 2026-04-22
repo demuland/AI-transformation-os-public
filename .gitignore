@@ -1,0 +1,41 @@
+# env / secrets
+.env
+.env.local
+
+# node / build
+node_modules
+.next
+dist
+build
+*.tsbuildinfo
+
+# prisma
+prisma/dev.db
+
+# logs & temp
+*.log
+tmp
+temp
+
+# backups / checkpoints / dumps
+_project_checkpoints/
+_snapshot_backup_*/
+_snapshot_restore_backup_*/
+PROJECT_CHECKPOINT_*.txt
+PROJECT_CONTEXT*.txt
+PROJECT_MAP.md
+bundle_for_review.txt
+file_list.txt
+project_files.txt
+
+# scripts output
+*.bak_*
+
+# OS
+.DS_Store
+Thumbs.db
+# sqlite leftovers
+*.db
+
+# windows junk
+*New Text Document*.txt

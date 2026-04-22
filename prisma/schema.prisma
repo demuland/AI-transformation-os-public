@@ -1,0 +1,332 @@
+generator client {
+  provider = "prisma-client-js"
+}
+
+datasource db {
+  provider = "postgresql"
+  url      = env("DATABASE_URL")
+}
+
+// =====================
+// AUTH / ORG MODELS
+// =====================
+
+model User {
+  id           String       @id @default(cuid())
+  email        String       @unique
+  passwordHash String
+  name         String?
+  createdAt    DateTime     @default(now())
+  memberships  Membership[]
+  sessions     Session[]
+
+  inviteCodesCreated OrgInviteCode[] @relation("InviteCodesCreated")
+}
+
+model Session {
+  id        String   @id @default(cuid())
+  userId    String
+  tokenHash String   @unique
+  createdAt DateTime @default(now())
+  expiresAt DateTime
+  user      User     @relation(fields: [userId], references: [id])
+}
+
+model Org {
+  id                 String              @id @default(cuid())
+  name               String
+  createdAt          DateTime            @default(now())
+  isDemo             Boolean             @default(false) // 👈 ADD THIS
+  members            Membership[]
+  clients            Client[]
+  audits             AuditRun[]
+  roadmaps           Roadmap[]
+  blueprintUses      BlueprintUse[]
+  engagementContexts EngagementContext[]
+  inviteCodes        OrgInviteCode[]
+}
+
+model Membership {
+  id     String @id @default(cuid())
+  orgId  String
+  userId String
+  role   String
+  org    Org    @relation(fields: [orgId], references: [id])
+  user   User   @relation(fields: [userId], references: [id])
+
+  @@unique([orgId, userId])
+  @@unique([userId]) // 👈 one-org-per-user enforcement
+}
+
+model OrgInviteCode {
+  id              String   @id @default(cuid())
+  orgId           String
+  codeHash        String   @unique
+  role            String   @default("member")
+  createdAt       DateTime @default(now())
+
+  createdByUserId String?
+  createdBy       User?    @relation("InviteCodesCreated", fields: [createdByUserId], references: [id])
+
+  expiresAt       DateTime?
+  revokedAt       DateTime?
+  maxUses         Int      @default(0)
+  uses            Int      @default(0)
+
+  org             Org      @relation(fields: [orgId], references: [id])
+
+  @@index([orgId, createdAt])
+}
+
+// =====================
+// WORKSPACE STATES (CLIENT = WORKSPACE)
+// =====================
+
+enum ClientStatus {
+  active   // paid + open
+  pending  // created but unpaid (exists only if checkout not completed)
+  expired  // subscription ended/failed => locked
+  internal // founder/testing only
+}
+
+model Client {
+  id                String             @id @default(cuid())
+  orgId             String
+  name              String
+  industry          String?
+  notes             String?
+  createdAt         DateTime           @default(now())
+
+  // NEW: workspace lifecycle
+  status            ClientStatus       @default(pending)
+
+  // NEW: Stripe lifecycle wiring (nullable until enabled)
+  stripeCustomerId        String?
+  stripeSubscriptionId    String?
+  stripeCheckoutSessionId String?
+
+  org               Org                @relation(fields: [orgId], references: [id])
+  audits            AuditRun[]
+  roadmaps          Roadmap[]
+  blueprintUses     BlueprintUse[]
+  engagementContext EngagementContext?
+
+  @@index([orgId, status])
+  @@index([stripeSubscriptionId])
+  @@index([stripeCheckoutSessionId])
+}
+
+// =====================
+// AUDIT (V2)
+// =====================
+
+model EngagementContext {
+  id        String   @id @default(cuid())
+  orgId     String
+  clientId  String   @unique
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  // A) Objectives
+  primaryObjective        String?
+  secondaryObjectivesJson String? // JSON string array
+  successDefinition       String?
+
+  // B) Constraints & Guardrails
+  changeTolerance   String? // "low" | "medium" | "high"
+  budgetSensitivity String? // "low" | "medium" | "high"
+  riskPosture       String? // "conservative" | "balanced" | "aggressive"
+  exclusions        String? // free text "not in scope"
+
+  // C) Tools & Preferences
+  currentToolsJson     String? // JSON string array
+  toolsToAdoptJson     String? // JSON string array
+  toolsToAvoidJson     String? // JSON string array
+  automationAppetite   String? // "none" | "selective" | "aggressive"
+  requestedAutomations String?
+
+  // D) Human context
+  painPoints    String?
+  priorAttempts String?
+  landmines     String?
+
+  // relations
+  org    Org    @relation(fields: [orgId], references: [id])
+  client Client @relation(fields: [clientId], references: [id])
+
+  @@index([orgId])
+}
+
+model AuditTemplate {
+  id        String         @id
+  name      String
+  version   Int
+  createdAt DateTime       @default(now())
+  sections  AuditSection[]
+  auditRuns AuditRun[]
+}
+
+model AuditSection {
+  id         String          @id @default(cuid())
+  templateId String
+  name       String
+  weight     Int
+  template   AuditTemplate   @relation(fields: [templateId], references: [id])
+  questions  AuditQuestion[]
+}
+
+model AuditQuestion {
+  id        String        @id @default(cuid())
+  sectionId String
+  prompt    String
+  weight    Int
+  section   AuditSection  @relation(fields: [sectionId], references: [id])
+  answers   AuditAnswer[]
+}
+
+model AuditRun {
+  id             String        @id @default(cuid())
+
+  orgId          String
+  clientId       String
+  templateId     String
+
+  createdAt      DateTime      @default(now())
+  updatedAt      DateTime      @default(now()) @updatedAt
+  status         String        @default("draft") // draft | submitted
+  submittedAt    DateTime?
+
+  notes          String?
+  overallScore   Float         @default(0)
+
+  org            Org           @relation(fields: [orgId], references: [id])
+  client         Client        @relation(fields: [clientId], references: [id])
+  template       AuditTemplate @relation(fields: [templateId], references: [id])
+
+  answers        AuditAnswer[]
+  categoryScores CategoryScore[]
+  roadmaps       Roadmap[]
+}
+
+model AuditAnswer {
+  id         String        @id @default(cuid())
+  auditId    String
+  questionId String
+  score      Int? // nullable for ROUTE/NOTES type questions
+  evidence   String?
+  audit      AuditRun      @relation(fields: [auditId], references: [id])
+  question   AuditQuestion @relation(fields: [questionId], references: [id])
+
+  @@unique([auditId, questionId])
+}
+
+model CategoryScore {
+  id          String   @id @default(cuid())
+  auditId     String
+  sectionId   String
+  sectionKey  String
+  score0to100 Float
+  audit       AuditRun @relation(fields: [auditId], references: [id])
+
+  @@unique([auditId, sectionId])
+  @@index([auditId, sectionKey])
+}
+
+// =====================
+// INTERVENTIONS (V2)
+// =====================
+
+model Intervention {
+  id                  String  @id @default(cuid())
+  code                String  @unique
+  title               String
+  description         String
+  category            String
+  subKey              String?
+  phaseDays           Int
+  impact              Int
+  effort              Int?
+  minScore            Int?
+  maxScore            Int?
+  routeConditionsJson String?
+  requires            String?
+  horizon             String?
+}
+
+// =====================
+// ROADMAPS (V2)
+// =====================
+
+model Roadmap {
+  id        String   @id @default(cuid())
+  orgId     String
+  clientId  String
+  auditId   String
+  createdAt DateTime @default(now())
+
+  aiSummary         String?
+  aiSuggestionsJson String?
+  aiStatus          String?
+  aiUpdatedAt       DateTime?
+  aiError           String?
+
+  org    Org           @relation(fields: [orgId], references: [id])
+  client Client        @relation(fields: [clientId], references: [id])
+  audit  AuditRun      @relation(fields: [auditId], references: [id])
+  items  RoadmapItem[]
+}
+
+model RoadmapItem {
+  id          String  @id @default(cuid())
+  roadmapId   String
+  horizon     String
+  order       Int
+  code        String
+  title       String
+  description String?
+  status      String
+  aiNotes     String?
+
+  roadmap Roadmap @relation(fields: [roadmapId], references: [id])
+
+  @@unique([roadmapId, horizon, order])
+}
+
+// =====================
+// BLUEPRINTS
+// =====================
+
+model Blueprint {
+  id      String         @id @default(cuid())
+  code    String         @unique
+  title   String
+  content String
+  uses    BlueprintUse[]
+}
+
+model BlueprintUse {
+  id          String    @id @default(cuid())
+  orgId       String
+  clientId    String
+  blueprintId String
+  usedAt      DateTime  @default(now())
+  org         Org       @relation(fields: [orgId], references: [id])
+  client      Client    @relation(fields: [clientId], references: [id])
+  blueprint   Blueprint @relation(fields: [blueprintId], references: [id])
+
+  @@unique([clientId, blueprintId])
+}
+
+model AuditLog {
+  id         String   @id @default(cuid())
+  orgId      String
+  userId     String?
+  entityType String
+  entityId   String
+  action     String
+  metadata   String?
+  createdAt  DateTime @default(now())
+
+  @@index([orgId, createdAt])
+  @@index([orgId, entityType, entityId])
+}
